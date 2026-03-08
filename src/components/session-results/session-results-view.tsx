@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
+import { api } from "@/lib/api/client";
 import {
   type SessionResultsResponse,
   type SessionType,
@@ -33,6 +34,41 @@ type SessionResultsViewProps = {
   round: number;
 };
 
+type TrackPoint = {
+  x: number;
+  y: number;
+};
+
+type TrackCorner = {
+  number: number;
+  letter: string;
+  label: string;
+  angle: number;
+  track: TrackPoint;
+  labelPosition: TrackPoint;
+};
+
+type TrackMapResponse = {
+  year: number;
+  round: number;
+  sessionType: SessionType;
+  eventName: string;
+  location: string;
+  source: string;
+  fastestLap: {
+    driver: string;
+    lapTime: string;
+  };
+  track: TrackPoint[];
+  corners: TrackCorner[];
+  bounds: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  };
+};
+
 const SESSION_LABELS: Record<SessionType, string> = {
   P: "Practice",
   Q: "Qualifying",
@@ -53,6 +89,253 @@ function formatWeatherValue(value: number | boolean, suffix = "") {
   }
 
   return `${value}${suffix}`;
+}
+
+function formatLapTime(value: string) {
+  if (!value || value === "NaT") {
+    return "—";
+  }
+
+  return value.replace("0 days ", "");
+}
+
+function buildTrackPath(
+  points: TrackPoint[],
+  bounds: TrackMapResponse["bounds"],
+  width: number,
+  height: number,
+  padding: number,
+) {
+  if (!points.length) {
+    return "";
+  }
+
+  const xRange = Math.max(bounds.maxX - bounds.minX, 1);
+  const yRange = Math.max(bounds.maxY - bounds.minY, 1);
+  const scale = Math.min(
+    (width - padding * 2) / xRange,
+    (height - padding * 2) / yRange,
+  );
+
+  const offsetX = (width - xRange * scale) / 2;
+  const offsetY = (height - yRange * scale) / 2;
+
+  const toSvgPoint = (point: TrackPoint) => ({
+    x: (point.x - bounds.minX) * scale + offsetX,
+    y: height - ((point.y - bounds.minY) * scale + offsetY),
+  });
+
+  return points
+    .map((point, index) => {
+      const svgPoint = toSvgPoint(point);
+      return `${index === 0 ? "M" : "L"} ${svgPoint.x.toFixed(2)} ${svgPoint.y.toFixed(2)}`;
+    })
+    .join(" ");
+}
+
+function TrackMapCard({
+  year,
+  round,
+  type,
+}: {
+  year: number;
+  round: number;
+  type: SessionType;
+}) {
+  const [trackMap, setTrackMap] = useState<TrackMapResponse | null>(null);
+  const [isTrackLoading, setIsTrackLoading] = useState(true);
+  const [trackError, setTrackError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let isMounted = true;
+    const hasValidParams =
+      Number.isFinite(year) && Number.isFinite(round) && year > 0 && round > 0;
+
+    if (!hasValidParams) {
+      setTrackMap(null);
+      setTrackError(null);
+      setIsTrackLoading(false);
+
+      return () => {
+        isMounted = false;
+      };
+    }
+
+    const loadTrack = async () => {
+      try {
+        setIsTrackLoading(true);
+        setTrackError(null);
+
+        const response = await api.get<TrackMapResponse>(
+          `/track/${year}/${round}/${type}`,
+        );
+
+        if (!isMounted) {
+          return;
+        }
+
+        setTrackMap(response.data);
+      } catch (error) {
+        if (!isMounted) {
+          return;
+        }
+
+        const message =
+          typeof error === "object" &&
+          error !== null &&
+          "message" in error &&
+          typeof (error as { message?: unknown }).message === "string"
+            ? (error as { message: string }).message
+            : "Failed to load track map.";
+
+        setTrackError(message);
+      } finally {
+        if (isMounted) {
+          setIsTrackLoading(false);
+        }
+      }
+    };
+
+    loadTrack().catch(() => undefined);
+
+    return () => {
+      isMounted = false;
+    };
+  }, [round, type, year]);
+
+  if (isTrackLoading) {
+    return (
+      <Card className="border-border/70">
+        <CardHeader>
+          <CardTitle>Track map</CardTitle>
+          <CardDescription>Loading circuit layout</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Skeleton className="h-[420px] w-full rounded-xl" />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (trackError || !trackMap || !trackMap.track.length) {
+    return (
+      <Card className="border-border/70">
+        <CardHeader>
+          <CardTitle>Track map</CardTitle>
+          <CardDescription>
+            The backend did not return track data for this session.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <p className="text-sm text-muted-foreground">
+            {trackError ?? "No track map available."}
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const width = 900;
+  const height = 420;
+  const padding = 32;
+  const xRange = Math.max(trackMap.bounds.maxX - trackMap.bounds.minX, 1);
+  const yRange = Math.max(trackMap.bounds.maxY - trackMap.bounds.minY, 1);
+  const scale = Math.min(
+    (width - padding * 2) / xRange,
+    (height - padding * 2) / yRange,
+  );
+  const offsetX = (width - xRange * scale) / 2;
+  const offsetY = (height - yRange * scale) / 2;
+
+  const toSvgPoint = (point: TrackPoint) => ({
+    x: (point.x - trackMap.bounds.minX) * scale + offsetX,
+    y: height - ((point.y - trackMap.bounds.minY) * scale + offsetY),
+  });
+
+  const trackPath = buildTrackPath(
+    trackMap.track,
+    trackMap.bounds,
+    width,
+    height,
+    padding,
+  );
+
+  return (
+    <Card className="border-border/70">
+      <CardHeader>
+        <CardTitle>Track map</CardTitle>
+        <CardDescription>
+          Fastest lap layout with numbered corners from the backend cache
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+          <Badge variant="outline">
+            {trackMap.location || trackMap.eventName}
+          </Badge>
+          <Badge variant="outline">{SESSION_LABELS[type]}</Badge>
+          <Badge variant="outline">Source: {trackMap.source}</Badge>
+          <Badge variant="outline">
+            Fastest lap: {trackMap.fastestLap.driver || "—"} •{" "}
+            {formatLapTime(trackMap.fastestLap.lapTime)}
+          </Badge>
+        </div>
+
+        <div className="overflow-hidden rounded-xl border border-border/70 bg-muted/20">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            className="h-auto w-full"
+            role="img"
+            aria-label={`${trackMap.location || trackMap.eventName} track map`}
+          >
+            <path
+              d={trackPath}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="10"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="text-primary"
+            />
+
+            {trackMap.corners.map((corner) => {
+              const trackPoint = toSvgPoint(corner.track);
+              const labelPoint = toSvgPoint(corner.labelPosition);
+
+              return (
+                <g key={`${corner.number}-${corner.letter || "corner"}`}>
+                  <line
+                    x1={trackPoint.x}
+                    y1={trackPoint.y}
+                    x2={labelPoint.x}
+                    y2={labelPoint.y}
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    className="text-muted-foreground"
+                  />
+                  <circle
+                    cx={labelPoint.x}
+                    cy={labelPoint.y}
+                    r="14"
+                    className="fill-muted-foreground"
+                  />
+                  <text
+                    x={labelPoint.x}
+                    y={labelPoint.y}
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                    className="fill-background text-[11px] font-semibold"
+                  >
+                    {corner.label}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </CardContent>
+    </Card>
+  );
 }
 
 function SessionTableSkeleton() {
@@ -117,9 +400,13 @@ function ErrorState({
 }
 
 function ResultsTable({
+  year,
+  round,
   type,
   data,
 }: {
+  year: number;
+  round: number;
   type: SessionType;
   data: SessionResultsResponse;
 }) {
@@ -128,6 +415,8 @@ function ResultsTable({
 
   return (
     <div className="space-y-6">
+      <TrackMapCard year={year} round={round} type={type} />
+
       <div className="grid gap-4 lg:grid-cols-4">
         <Card className="border-border/70 lg:col-span-3">
           <CardHeader>
@@ -363,7 +652,12 @@ export function SessionResultsView({ year, round }: SessionResultsViewProps) {
           ) : onError && !currentData ? (
             <ErrorState error={onError} onRetry={handleRetry} />
           ) : currentData && currentData.results.length > 0 ? (
-            <ResultsTable type={activeType} data={currentData} />
+            <ResultsTable
+              year={year}
+              round={round}
+              type={activeType}
+              data={currentData}
+            />
           ) : onLoaded ? (
             <EmptyState type={activeType} />
           ) : (

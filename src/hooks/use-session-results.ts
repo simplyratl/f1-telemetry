@@ -52,6 +52,12 @@ export type UseSessionResultsResult = {
   ) => Promise<SessionResultsResponse>;
 };
 
+function hasValidRequestParams(year: number, round: number) {
+  return (
+    Number.isFinite(year) && year > 0 && Number.isFinite(round) && round > 0
+  );
+}
+
 function getErrorMessage(error: unknown) {
   if (typeof error === "object" && error !== null && "message" in error) {
     const message = (error as { message?: unknown }).message;
@@ -78,6 +84,17 @@ export function useSessionResults(
       const requestYear = overrides.year ?? year;
       const requestRound = overrides.round ?? round;
       const requestType = overrides.type ?? type;
+
+      if (!hasValidRequestParams(requestYear, requestRound)) {
+        const error = new Error("Invalid session request parameters.");
+
+        setIsLoading(false);
+        setOnLoaded(false);
+        setOnError(error.message);
+        setData(null);
+
+        throw error;
+      }
 
       try {
         setIsLoading(true);
@@ -107,8 +124,16 @@ export function useSessionResults(
       return;
     }
 
+    if (!hasValidRequestParams(year, round)) {
+      setIsLoading(false);
+      setOnLoaded(false);
+      setOnError("Invalid session request parameters.");
+      setData(null);
+      return;
+    }
+
     load().catch(() => undefined);
-  }, [immediate, load]);
+  }, [immediate, load, round, year]);
 
   return {
     isLoading,
